@@ -6,7 +6,10 @@ import {dirname} from 'node:path';
 import {createSecurity} from './security.mjs';
 import {createWebhookEngine} from './webhooks.mjs';
 import {fixtureConfig,runContractCheck} from './providers/shopeepay.mjs';
+import {externalConfig,checkExternalConnection} from './providers/shopeepay-connection.mjs';
 const fixtureOrigin=fixtureConfig();
+const external=externalConfig();
+let externalBusy=false,externalResult=null,externalLast=0;
 let providerBusy=false,providerResult=null,providerLast=0;
 
 const {GARDAPAY_API_KEY:apiKey,GARDAPAY_ADMIN_KEY:adminKey}=process.env;
@@ -74,6 +77,15 @@ const server=createServer(async(req,res)=>{
   }
   if(method==='GET'&&p.startsWith('/v1/invoices/')){const id=p.slice(13),row=uuid.test(id)?get.get(id):null;return row?json(res,200,view(row,true)):json(res,404,{error:'Not found'});}
   if(method==='GET'&&p==='/v1/admin/invoices'){const now=Date.now();return json(res,200,{summary:stats.get(now,now),invoices:recent.all().map(x=>view(x,true))});}
+  if(method==='GET'&&p==='/v1/admin/provider/connection')return json(res,200,{configured:!!external,busy:externalBusy,result:externalResult});
+  if(method==='POST'&&p==='/v1/admin/provider/connection'){
+   if(!external)return json(res,503,{error:'External service not configured'});
+   if(externalBusy||Date.now()-externalLast<15000)return json(res,429,{error:'Diagnostic cooldown'});
+   externalBusy=true;externalLast=Date.now();
+   try{externalResult=await checkExternalConnection(external);security.audit('provider.connection',null,externalResult.token==='valid'?'ok':'denied');return json(res,200,externalResult);}
+   catch{externalResult={source:'external-gateway',error:'Gateway unreachable or invalid response',checkedAt:new Date().toISOString(),settlement:false};security.audit('provider.connection',null,'failed');return json(res,502,externalResult);}
+   finally{externalBusy=false;}
+  }
   if(method==='GET'&&p==='/v1/admin/provider')return json(res,200,{configured:!!fixtureOrigin,mode:'test',busy:providerBusy,result:providerResult});
   if(method==='POST'&&p==='/v1/admin/provider/test'){
    if(!fixtureOrigin)return json(res,503,{error:'Configure local fixture'});
