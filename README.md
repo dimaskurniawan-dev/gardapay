@@ -66,3 +66,6 @@ See [adapter guide](docs/shopeepay-adapter.md). Run npm run mock:shopeepay along
 
 ## Phase 5: Security hardening
 See [security guide](docs/security-hardening.md). Admin now uses a revocable session cookie; use exact PUBLIC_ORIGIN/admin. Merchant API unchanged. Run npm run backup for a verified SQLite snapshot. No real payments or public deployment.
+
+## Phase 6: VPS deployment templates
+See [VPS deployment guide](docs/vps-deployment.md). Includes read-only preflight, systemd units and optional backup timer. Start with private SSH forwarding; Cloudflare Access must protect sandbox before public routing. No actual VPS or domain configured.

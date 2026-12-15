@@ -1,0 +1,19 @@
+[Unit]
+Description=GardaPay verified SQLite snapshot
+[Service]
+Type=oneshot
+User=gardapay
+Group=gardapay
+WorkingDirectory=/opt/gardapay
+EnvironmentFile=/etc/gardapay/gardapay.env
+Environment=NODE_OPTIONS=--max-old-space-size=64
+ExecStart=/usr/local/bin/node /opt/gardapay/scripts/backup.mjs
+UMask=0077
+StateDirectory=gardapay
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/gardapay
+MemoryMax=112M
