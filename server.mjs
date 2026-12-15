@@ -4,6 +4,9 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,mkdirSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {createWebhookEngine} from './webhooks.mjs';
+import {fixtureConfig,runContractCheck} from './providers/shopeepay.mjs';
+const fixtureOrigin=fixtureConfig();
+let providerBusy=false,providerResult=null,providerLast=0;
 
 const {GARDAPAY_API_KEY:apiKey,GARDAPAY_ADMIN_KEY:adminKey}=process.env;
 if(![apiKey,adminKey].every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x))||apiKey===adminKey)throw Error('Configure two distinct 64-character hex keys');
@@ -50,6 +53,15 @@ const server=createServer(async(req,res)=>{
   }
   if(method==='GET'&&p.startsWith('/v1/invoices/')){const id=p.slice(13),row=uuid.test(id)?get.get(id):null;return row?json(res,200,view(row,true)):json(res,404,{error:'Not found'});}
   if(method==='GET'&&p==='/v1/admin/invoices'){const now=Date.now();return json(res,200,{summary:stats.get(now,now),invoices:recent.all().map(x=>view(x,true))});}
+  if(method==='GET'&&p==='/v1/admin/provider')return json(res,200,{configured:!!fixtureOrigin,mode:'test',busy:providerBusy,result:providerResult});
+  if(method==='POST'&&p==='/v1/admin/provider/test'){
+   if(!fixtureOrigin)return json(res,503,{error:'Configure local fixture'});
+   if(providerBusy||Date.now()-providerLast<5000)return json(res,429,{error:'Diagnostic busy or cooldown'});
+   providerBusy=true;providerLast=Date.now();
+   try{providerResult=await runContractCheck(fixtureOrigin);return json(res,200,providerResult);}
+   catch{providerResult={mode:'test',source:'local-fixture',error:'Fixture unavailable or contract mismatch',checkedAt:new Date().toISOString(),settlement:false};return json(res,502,providerResult);}
+   finally{providerBusy=false;}
+  }
   if(method==='GET'&&p==='/v1/admin/webhooks')return json(res,200,hooks.overview());
   const parts=p.split('/');
   if(method==='POST'&&parts.length===6&&parts[1]==='v1'&&parts[2]==='admin'&&parts[3]==='webhooks'&&uuid.test(parts[4])&&parts[5]==='retry')return hooks.retry(parts[4])?json(res,200,{ok:true}):json(res,409,{error:'Event not eligible for retry'});

@@ -11,7 +11,7 @@ const api='a'.repeat(64),admin='b'.repeat(64),secret='c'.repeat(64);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn,ms=24000){const end=Date.now()+ms;while(Date.now()<end){const value=await fn();if(value)return value;await pause(200);}throw Error('Timed out waiting for webhook');}
 async function start(db,url){
- const c=spawn(process.execPath,['server.mjs'],{cwd:new URL('..',import.meta.url),env:{...process.env,GARDAPAY_API_KEY:api,GARDAPAY_ADMIN_KEY:admin,HOST:'127.0.0.1',PORT:'0',DATABASE_PATH:db,PUBLIC_ORIGIN:'https://pay.example.com',GARDAPAY_WEBHOOK_URL:url,GARDAPAY_WEBHOOK_SECRET:secret},stdio:['ignore','pipe','pipe']});
+ const c=spawn(process.execPath,['server.mjs'],{cwd:new URL('..',import.meta.url),env:{...process.env,GARDAPAY_SHOPEEPAY_FIXTURE_ORIGIN:'',GARDAPAY_API_KEY:api,GARDAPAY_ADMIN_KEY:admin,HOST:'127.0.0.1',PORT:'0',DATABASE_PATH:db,PUBLIC_ORIGIN:'https://pay.example.com',GARDAPAY_WEBHOOK_URL:url,GARDAPAY_WEBHOOK_SECRET:secret},stdio:['ignore','pipe','pipe']});
  const base=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{c.kill();reject(Error('startup timeout'));},5000);c.stdout.on('data',d=>{const m=String(d).match(/127\.0\.0\.1:(\d+)/);if(m){clearTimeout(timer);resolve('http://127.0.0.1:'+m[1]);}});c.once('exit',code=>{clearTimeout(timer);reject(Error('server exited '+code));});});
  return {base,async stop(){if(c.exitCode!==null)return;c.kill('SIGTERM');await once(c,'exit');}};
 }
