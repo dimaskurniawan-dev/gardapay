@@ -23,7 +23,7 @@ test('signed outbox delivery retries across restart and acknowledges exactly one
  const dest='http://127.0.0.1:'+receiver.address().port+'/api/gardapay/webhook';
  try{
   s=await start(db,dest);
-  const call=async(path,key,method='GET',data)=>{const r=await fetch(s.base+path,{method,headers:{'X-API-Key':key,...(data?{'Content-Type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});return {status:r.status,data:await r.json()};};
+  let session='',sessionBase='';const call=async(path,k,method='GET',data)=>{if(k===admin&&path.startsWith('/v1/admin/')&&sessionBase!==s.base){const login=await fetch(s.base+'/v1/admin/login',{method:'POST',headers:{Origin:'https://pay.example.com','X-GardaPay-Admin':'1','Content-Type':'application/json'},body:JSON.stringify({key:admin})});assert.equal(login.status,200);session=login.headers.get('set-cookie').split(';')[0];sessionBase=s.base;}const r=await fetch(s.base+path,{method,headers:{...(k===admin&&path.startsWith('/v1/admin/')?{Cookie:session,Origin:'https://pay.example.com','X-GardaPay-Admin':'1'}:k?{'X-API-Key':k}:{}),...(data?{'Content-Type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})});return {status:r.status,data:await r.json()};};
   const inv=(await call('/v1/invoices',api,'POST',{reference:'droply-test-12345678-1234-1234-1234-123456789abc',amount:20000})).data;
   assert.equal((await call('/v1/admin/webhooks',api)).status,401);
   const pay='/v1/admin/invoices/'+inv.id+'/simulate';

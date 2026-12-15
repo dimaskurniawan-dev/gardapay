@@ -63,3 +63,6 @@ Test new Droply invoice, close customer tab, simulate in GardaPay, refresh dashb
 
 ## Phase 4: ShopeePay contract lab
 See [adapter guide](docs/shopeepay-adapter.md). Run npm run mock:shopeepay alongside GardaPay, set GARDAPAY_SHOPEEPAY_FIXTURE_ORIGIN=http://127.0.0.1:3002, then use the admin Test adapter action. Synthetic fixture only; no real payment or changes to invoice settlement.
+
+## Phase 5: Security hardening
+See [security guide](docs/security-hardening.md). Admin now uses a revocable session cookie; use exact PUBLIC_ORIGIN/admin. Merchant API unchanged. Run npm run backup for a verified SQLite snapshot. No real payments or public deployment.

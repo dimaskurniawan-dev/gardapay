@@ -3,6 +3,7 @@ import {randomUUID,timingSafeEqual} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,mkdirSync} from 'node:fs';
 import {dirname} from 'node:path';
+import {createSecurity} from './security.mjs';
 import {createWebhookEngine} from './webhooks.mjs';
 import {fixtureConfig,runContractCheck} from './providers/shopeepay.mjs';
 const fixtureOrigin=fixtureConfig();
@@ -19,6 +20,7 @@ mkdirSync(dirname(path),{recursive:true,mode:0o700});
 const db=new DatabaseSync(path);
 db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
 CREATE TABLE IF NOT EXISTS invoices(id TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, amount INTEGER NOT NULL CHECK(amount BETWEEN 1000 AND 100000000), created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, transaction_id TEXT UNIQUE, paid_at INTEGER, CHECK((transaction_id IS NULL)=(paid_at IS NULL)), CHECK(paid_at IS NULL OR paid_at BETWEEN created_at AND expires_at));`);
+const security=createSecurity(db,origin);
 const hooks=createWebhookEngine(db,apiKey,adminKey);
 const get=db.prepare('SELECT * FROM invoices WHERE id=?');
 const byRef=db.prepare('SELECT * FROM invoices WHERE reference=?');
@@ -38,17 +40,36 @@ const server=createServer(async(req,res)=>{
  res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Robots-Tag','noindex, nofollow');res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
  try{
   const url=new URL(req.url,'http://localhost'),p=url.pathname,method=req.method;
+  const limited=()=>{res.setHeader('Retry-After','60');return json(res,429,{error:'Rate limit exceeded'});};
+  if(!security.allow('all'))return limited();
   if(method==='GET'&&p==='/health')return json(res,200,{ok:true,service:'gardapay',mode:'test'});
   if(method==='GET'&&staticFiles.has(p)){const [type,data]=staticFiles.get(p);res.writeHead(200,{'Content-Type':type});return res.end(data);}
   if(method==='GET'&&(p==='/'||p==='/admin'||p==='/docs'||p.startsWith('/checkout/')&&uuid.test(p.slice(10)))){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end(html);}
-  if(method==='GET'&&p.startsWith('/public/invoices/')){const id=p.slice(17),row=uuid.test(id)?get.get(id):null;return row?json(res,200,view(row)):json(res,404,{error:'Not found'});}
+  if(method==='GET'&&p.startsWith('/public/invoices/')){if(!security.allow('public'))return limited();const id=p.slice(17),row=uuid.test(id)?get.get(id):null;return row?json(res,200,view(row)):json(res,404,{error:'Not found'});}
   const admin=p.startsWith('/v1/admin/');
   if(!p.startsWith('/v1/'))return json(res,404,{error:'Not found'});
-  if(!equal(req.headers['x-api-key'],admin?adminKey:apiKey))return json(res,401,{error:'Unauthorized'});
+  if(admin){
+   if(method==='POST'&&!security.sameOrigin(req))return json(res,403,{error:'Origin or admin header rejected'});
+   if(method==='POST'&&p==='/v1/admin/login'){
+    if(!security.allow('login'))return limited();
+    const v=await body(req);
+    if(!equal(v?.key,adminKey)){security.audit('admin.login',null,'denied');return json(res,401,{error:'Unauthorized'});}
+    security.issue(res);security.audit('admin.login');return json(res,200,{ok:true});
+   }
+   if(!security.authenticated(req)){if(!security.allow('invalid'))return limited();return json(res,401,{error:'Unauthorized'});}
+   if(!security.allow('admin'))return limited();
+   if(method==='POST'&&p==='/v1/admin/logout'){security.revoke(req,res);security.audit('admin.logout');return json(res,200,{ok:true});}
+   if(method==='POST'&&p==='/v1/admin/sessions/revoke-others'){security.revokeOthers(req);security.audit('admin.revoke_others');return json(res,200,{ok:true});}
+   if(method==='GET'&&p==='/v1/admin/security')return json(res,200,{sessions:security.sessionCount(),events:security.overview()});
+  }else{
+   if(!equal(req.headers['x-api-key'],apiKey)){if(!security.allow('invalid'))return limited();return json(res,401,{error:'Unauthorized'});}
+   if(!security.allow('merchant'))return limited();
+  }
   if(method==='POST'&&p==='/v1/invoices'){
+   if(!security.allow('create'))return limited();
    const v=await body(req);
    if(!v||typeof v.reference!=='string'||!/^[A-Za-z0-9_.:-]{1,100}$/.test(v.reference)||!Number.isSafeInteger(v.amount)||v.amount<1000||v.amount>100000000)return json(res,400,{error:'Invalid reference or amount'});
-   const result=tx(()=>{const row=byRef.get(v.reference);if(row)return row.amount===v.amount?{status:200,row}:{status:409};const id=randomUUID(),now=Date.now();insert.run(id,v.reference,v.amount,now,now+900000);return {status:201,row:get.get(id)};});
+   const result=tx(()=>{const row=byRef.get(v.reference);if(row)return row.amount===v.amount?{status:200,row}:{status:409};const id=randomUUID(),now=Date.now();insert.run(id,v.reference,v.amount,now,now+900000);security.audit('invoice.create',id);return {status:201,row:get.get(id)};});
    return result.row?json(res,result.status,view(result.row,true)):json(res,409,{error:'Reference already exists with different amount'});
   }
   if(method==='GET'&&p.startsWith('/v1/invoices/')){const id=p.slice(13),row=uuid.test(id)?get.get(id):null;return row?json(res,200,view(row,true)):json(res,404,{error:'Not found'});}
@@ -58,15 +79,15 @@ const server=createServer(async(req,res)=>{
    if(!fixtureOrigin)return json(res,503,{error:'Configure local fixture'});
    if(providerBusy||Date.now()-providerLast<5000)return json(res,429,{error:'Diagnostic busy or cooldown'});
    providerBusy=true;providerLast=Date.now();
-   try{providerResult=await runContractCheck(fixtureOrigin);return json(res,200,providerResult);}
-   catch{providerResult={mode:'test',source:'local-fixture',error:'Fixture unavailable or contract mismatch',checkedAt:new Date().toISOString(),settlement:false};return json(res,502,providerResult);}
+   try{providerResult=await runContractCheck(fixtureOrigin);security.audit('provider.test');return json(res,200,providerResult);}
+   catch{security.audit('provider.test',null,'failed');providerResult={mode:'test',source:'local-fixture',error:'Fixture unavailable or contract mismatch',checkedAt:new Date().toISOString(),settlement:false};return json(res,502,providerResult);}
    finally{providerBusy=false;}
   }
   if(method==='GET'&&p==='/v1/admin/webhooks')return json(res,200,hooks.overview());
   const parts=p.split('/');
-  if(method==='POST'&&parts.length===6&&parts[1]==='v1'&&parts[2]==='admin'&&parts[3]==='webhooks'&&uuid.test(parts[4])&&parts[5]==='retry')return hooks.retry(parts[4])?json(res,200,{ok:true}):json(res,409,{error:'Event not eligible for retry'});
+  if(method==='POST'&&parts.length===6&&parts[1]==='v1'&&parts[2]==='admin'&&parts[3]==='webhooks'&&uuid.test(parts[4])&&parts[5]==='retry'){const ok=tx(()=>{const changed=hooks.retry(parts[4]);if(changed)security.audit('webhook.retry',parts[4]);return changed;});return ok?json(res,200,{ok:true}):json(res,409,{error:'Event not eligible for retry'});}
   if(method==='POST'&&parts.length===6&&parts[1]==='v1'&&parts[2]==='admin'&&parts[3]==='invoices'&&uuid.test(parts[4])&&parts[5]==='simulate'){
-   const result=tx(()=>{const row=get.get(parts[4]);if(!row)return {status:404};if(row.transaction_id){hooks.enqueue(row);return {status:200,row};}const now=Date.now();if(now>row.expires_at)return {status:409};pay.run('SIM-'+randomUUID(),now,row.id,now);const paid=get.get(row.id);hooks.enqueue(paid);return {status:200,row:paid};});
+   const result=tx(()=>{const row=get.get(parts[4]);if(!row)return {status:404};if(row.transaction_id){hooks.enqueue(row);return {status:200,row};}const now=Date.now();if(now>row.expires_at)return {status:409};pay.run('SIM-'+randomUUID(),now,row.id,now);const paid=get.get(row.id);hooks.enqueue(paid);security.audit('invoice.simulate',paid.id);return {status:200,row:paid};});
    return result.row?json(res,200,view(result.row,true)):json(res,result.status,{error:result.status===404?'Not found':'Invoice expired'});
   }
   return json(res,404,{error:'Not found'});
