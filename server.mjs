@@ -54,7 +54,7 @@ const server=createServer(async(req,res)=>{
     if(!security.allow('login'))return limited();
     const v=await body(req);
     if(!equal(v?.key,adminKey)){security.audit('admin.login',null,'denied');return json(res,401,{error:'Unauthorized'});}
-    security.issue(res);security.audit('admin.login');return json(res,200,{ok:true});
+    security.revoke(req,res);security.issue(res);security.audit('admin.login');return json(res,200,{ok:true});
    }
    if(!security.authenticated(req)){if(!security.allow('invalid'))return limited();return json(res,401,{error:'Unauthorized'});}
    if(!security.allow('admin'))return limited();
