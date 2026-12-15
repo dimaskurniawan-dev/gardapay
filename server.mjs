@@ -3,6 +3,7 @@ import {randomUUID,timingSafeEqual} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,mkdirSync} from 'node:fs';
 import {dirname} from 'node:path';
+import {createWebhookEngine} from './webhooks.mjs';
 
 const {GARDAPAY_API_KEY:apiKey,GARDAPAY_ADMIN_KEY:adminKey}=process.env;
 if(![apiKey,adminKey].every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x))||apiKey===adminKey)throw Error('Configure two distinct 64-character hex keys');
@@ -15,6 +16,7 @@ mkdirSync(dirname(path),{recursive:true,mode:0o700});
 const db=new DatabaseSync(path);
 db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
 CREATE TABLE IF NOT EXISTS invoices(id TEXT PRIMARY KEY, reference TEXT NOT NULL UNIQUE, amount INTEGER NOT NULL CHECK(amount BETWEEN 1000 AND 100000000), created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, transaction_id TEXT UNIQUE, paid_at INTEGER, CHECK((transaction_id IS NULL)=(paid_at IS NULL)), CHECK(paid_at IS NULL OR paid_at BETWEEN created_at AND expires_at));`);
+const hooks=createWebhookEngine(db,apiKey,adminKey);
 const get=db.prepare('SELECT * FROM invoices WHERE id=?');
 const byRef=db.prepare('SELECT * FROM invoices WHERE reference=?');
 const insert=db.prepare('INSERT INTO invoices(id,reference,amount,created_at,expires_at) VALUES(?,?,?,?,?)');
@@ -48,14 +50,17 @@ const server=createServer(async(req,res)=>{
   }
   if(method==='GET'&&p.startsWith('/v1/invoices/')){const id=p.slice(13),row=uuid.test(id)?get.get(id):null;return row?json(res,200,view(row,true)):json(res,404,{error:'Not found'});}
   if(method==='GET'&&p==='/v1/admin/invoices'){const now=Date.now();return json(res,200,{summary:stats.get(now,now),invoices:recent.all().map(x=>view(x,true))});}
+  if(method==='GET'&&p==='/v1/admin/webhooks')return json(res,200,hooks.overview());
   const parts=p.split('/');
+  if(method==='POST'&&parts.length===6&&parts[1]==='v1'&&parts[2]==='admin'&&parts[3]==='webhooks'&&uuid.test(parts[4])&&parts[5]==='retry')return hooks.retry(parts[4])?json(res,200,{ok:true}):json(res,409,{error:'Event not eligible for retry'});
   if(method==='POST'&&parts.length===6&&parts[1]==='v1'&&parts[2]==='admin'&&parts[3]==='invoices'&&uuid.test(parts[4])&&parts[5]==='simulate'){
-   const result=tx(()=>{const row=get.get(parts[4]);if(!row)return {status:404};if(row.transaction_id)return {status:200,row};const now=Date.now();if(now>row.expires_at)return {status:409};pay.run('SIM-'+randomUUID(),now,row.id,now);return {status:200,row:get.get(row.id)};});
+   const result=tx(()=>{const row=get.get(parts[4]);if(!row)return {status:404};if(row.transaction_id){hooks.enqueue(row);return {status:200,row};}const now=Date.now();if(now>row.expires_at)return {status:409};pay.run('SIM-'+randomUUID(),now,row.id,now);const paid=get.get(row.id);hooks.enqueue(paid);return {status:200,row:paid};});
    return result.row?json(res,200,view(result.row,true)):json(res,result.status,{error:result.status===404?'Not found':'Invoice expired'});
   }
   return json(res,404,{error:'Not found'});
  }catch(e){if(!res.headersSent)json(res,e.status||500,{error:e.status?e.message:'Internal error'});else res.end();}
 });
 server.requestTimeout=15000;server.headersTimeout=10000;server.maxHeadersCount=40;server.keepAliveTimeout=5000;
-server.listen(port,host,()=>console.log('GardaPay TEST MODE listening on '+host+':'+server.address().port));
-for(const sig of ['SIGTERM','SIGINT'])process.on(sig,()=>server.close(()=>{db.close();process.exit(0);}));
+server.listen(port,host,()=>{console.log('GardaPay TEST MODE listening on '+host+':'+server.address().port);hooks.start();});
+let closing=false;
+for(const sig of ['SIGTERM','SIGINT'])process.on(sig,()=>{if(closing)return;closing=true;const stopped=hooks.stop();server.close(async()=>{await stopped;db.close();process.exit(0);});});
